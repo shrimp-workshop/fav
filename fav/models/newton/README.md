@@ -40,15 +40,46 @@ These are simulation settings. The contact geometry, friction, stall response an
 
 ### Command and feedback
 
-All names below are relative to `/bluerov00/gripper/`. Replace the vehicle namespace if you change `vehicle_name`.
+The default ROS interface subscribes to `/<vehicle>/gripper_command` with the existing [hippo_msgs/msg/NewtonGripperCommand](https://github.com/HippoCampusRobotics/hippo_msgs/blob/main/msg/NewtonGripperCommand.msg). The controller starts closed. An action sets the direction until the travel limit or a subsequent valid command. A single message is enough. There is no inactivity timeout.
 
-| Endpoint | ROS 2 interface | Meaning |
+| `action` | Constant | Effect in FAV |
+| ---: | --- | --- |
+| 0 | `ACTION_NONE` | Stop at the current commanded position |
+| 1 | `ACTION_OPEN` | Drive toward full travel |
+| 2 | `ACTION_CLOSE` | Drive toward zero travel |
+
+```bash
+ros2 topic pub --once /bluerov00/gripper_command hippo_msgs/msg/NewtonGripperCommand '{action: 1}'
+ros2 topic pub --once /bluerov00/gripper_command hippo_msgs/msg/NewtonGripperCommand '{action: 0}'
+ros2 topic pub --once /bluerov00/gripper_command hippo_msgs/msg/NewtonGripperCommand '{action: 2}'
+```
+
+Unknown actions leave the current target unchanged. The controller accepts the header and processes commands in arrival order. The former Trigger services, raw PWM input and Float64 position command have been removed. The mount and nominal TCP transforms remain available in the default configuration.
+
+#### Simulation-only position control
+
+To enable the additional subscriber, launch the simulation with the explicit startup flag. The default is `false`. Enabling requires `use_sim_time:=true`, which FAV sets by default. You cannot switch modes through a runtime parameter change. Restart the launch to switch modes.
+
+```bash
+ros2 launch fav simulation.launch.py vehicle_name:=bluerov00 enable_elevated_gripper:=true
+```
+
+In another sourced terminal, request half travel and inspect the simulated joint positions.
+
+```bash
+ros2 topic pub --once /bluerov00/elevated_gripper_command scenario_msgs/msg/ElevatedNewtonGripperCommand '{target_opening: 0.5}'
+ros2 topic echo /bluerov00/gripper/joint_states --once
+```
+
+| Additional endpoint under `/<vehicle>/` | Type | Meaning |
 | --- | --- | --- |
-| `open`, `close`, `stop` | `std_srvs/srv/Trigger` | Start motion or hold the current command |
-| `command` | `std_msgs/msg/Float64` | Normalized target, 0 closed to 1 open |
-| `pwm` | `std_msgs/msg/Int32` | [Pulse width][spec] in µs. 1100–1469 closes, 1470–1530 holds and 1531–1900 opens. |
-| `commanded_opening` | `std_msgs/msg/Float64` | Commanded fraction of full stroke |
-| `joint_states` | `sensor_msgs/msg/JointState` | Measured joint positions. Use the joint names to distinguish radians from metres. |
+| `elevated_gripper_command` | [scenario_msgs/msg/ElevatedNewtonGripperCommand](../../../scenario_msgs/msg/ElevatedNewtonGripperCommand.msg) | `target_opening` is normalized piston travel. 0 closes, 0.5 requests 6.75 mm and 1 opens fully. |
+| `gripper/commanded_opening` | `std_msgs/msg/Float64` | Commanded fraction of full stroke |
+| `gripper/joint_states` | `sensor_msgs/msg/JointState` | Gazebo joint positions. Jaw angles are radians and pusher travel is metres. |
+
+The HIPPO command stays active in elevated mode. The last valid command received on either input sets the target. Invalid or nonfinite position requests are ignored. Only elevated mode exposes the moving jaw transforms and simulated readings on ROS. No motor current or grasp detection is modeled.
+
+The flag controls the ROS interface. Gazebo's own transport remains available to the simulator and test observers. A participant with direct access to Gazebo can still read simulator state.
 
 ## Mass and inertia
 
@@ -139,7 +170,7 @@ The separate lift calculation removed the excess hull buoyancy. The interim vehi
 
 ![The current trimmed BlueROV cycles the gripper without thruster input](../../../docs/newton/media/trimmed-jaw-cycle.gif)
 
-*Current preset. The recording starts 12 seconds after release, following 3.10 seconds of measured stability. A separate ROS service test measured a peak pitch of 0.755°, peak roll of 0.260° and 1.22 mm of depth variation over ten seconds. Released at 8° pitch and 5° roll, the vehicle recovered to within ±2° on both axes in 1.07 seconds.*
+*Current preset. The recording starts 12 seconds after release, following 3.10 seconds of measured stability. A reference test using the earlier ROS service interface measured a peak pitch of 0.755°, peak roll of 0.260° and 1.22 mm of depth variation over ten seconds. Released at 8° pitch and 5° roll, the vehicle recovered to within ±2° on both axes in 1.07 seconds.*
 
 <details>
 <summary>View the original failure before the buoyancy and ballast corrections</summary>
@@ -155,6 +186,7 @@ The separate lift calculation removed the excess hull buoyancy. The interim vehi
 Run from the repository root after building and sourcing the workspace. The [trim tests](../../test/test_newton_trim.py) exercise the installed launcher, mass properties, exported SDF buoyancy links, manual pose overrides and disabled-gripper path.
 
 ```bash
+python3 fav/test/test_newton_interface.py
 python3 fav/test/test_newton_trim.py
 ```
 
@@ -162,7 +194,10 @@ The [supported smoke test](../../test/newton_gazebo_smoke.py) checks joint actua
 
 ```bash
 python3 fav/test/newton_gazebo_smoke.py --output "$(mktemp -d)"
+python3 fav/test/newton_gazebo_smoke.py --enable-elevated-gripper --output "$(mktemp -d)"
 ```
+
+The first run checks for absent elevated subscribers and feedback, then sends a probe that must leave the gripper closed. The second explicitly enables the position subscriber and verifies the half-stroke reading. Both runs measure joints directly over Gazebo transport.
 
 The smoke test waits for three continuous simulation seconds below 2 mm/s translation and 0.01 rad/s rotation, with less than 3 mm position variation. Its fixtures and cameras belong only to the test. The dedicated free-water recordings above use separate fixed cameras. All GIFs preserve elapsed simulation time at 10 frames/s.
 

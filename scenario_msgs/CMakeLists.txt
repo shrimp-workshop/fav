@@ -37,6 +37,7 @@ find_package(nav_msgs REQUIRED)
 find_package(builtin_interfaces REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
+  "msg/ElevatedNewtonGripperCommand.msg"
   "msg/PolygonsStamped.msg"
   "msg/Viewpoint.msg"
   "msg/Viewpoints.msg"

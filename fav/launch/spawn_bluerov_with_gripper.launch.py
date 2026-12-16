@@ -1,4 +1,6 @@
 """Compose the Newton gripper with the existing FAV / hippo_sim BlueROV."""
+import xml.etree.ElementTree as ET
+
 from ament_index_python.packages import get_package_share_path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
@@ -29,35 +31,68 @@ def spawn(context):
     model_dir = get_package_share_path('fav') / 'models/newton'
     # Xacro fills defaults into mappings. Detect explicit overrides before expansion.
     custom_pose = 'gripper_mount_xyz' in mappings or 'gripper_mount_rpy' in mappings
+
+    # 1. Expand bluerov_with_newton.xacro into a URDF string in memory.
+    # A caller who supplies a complete URDF bypasses both Xacro and trim.
     override = value('robot_description', '')
     description = override or xacro.process_file(
         str(model_dir / 'bluerov_with_newton.xacro'), mappings=mappings.copy()).toxml()
+
+    # 2. Trim the hull in the generated URDF. The gripper links already
+    # carry their own mass and inertia from Xacro.
     if enabled and not override:
         description = configure_ballast(
             description, vehicle, value('newton_ballast', 'auto'),
             custom_pose=custom_pose,
         )
+
+    # 3. Pass the resulting XML to the HIPPO spawner as robot_description.
+    # The source Xacro files stay unchanged.
     actions = [IncludeLaunchDescription(
         PythonLaunchDescriptionSource(str(get_package_share_path('hippo_sim') / 'launch/spawn_bluerov.launch.py')),
         launch_arguments={'robot_description': description, 'vehicle_name': vehicle,
                           'use_sim_time': value('use_sim_time', 'true')}.items(),
     )]
     if enabled:
-        prefix = '/' + vehicle + '/gripper/'
-        clock = {'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time', default='true'), value_type=bool)}
-        actions.extend([
-            Node(package='fav', executable='newton_gripper_controller.py', namespace=vehicle, parameters=[clock], output='screen'),
-            Node(package='ros_gz_bridge', executable='parameter_bridge', name='gripper_bridge', namespace=vehicle,
-                 arguments=[
-                     prefix + 'jaw_target@std_msgs/msg/Float64]gz.msgs.Double',
-                     prefix + 'pusher_target@std_msgs/msg/Float64]gz.msgs.Double',
-                     prefix + 'joint_states@sensor_msgs/msg/JointState[gz.msgs.Model',
-                 ], parameters=[clock], output='screen'),
-            Node(package='robot_state_publisher', executable='robot_state_publisher', name='gripper_state_publisher', namespace=vehicle,
-                 parameters=[clock, {'robot_description': ParameterValue(
-                     xacro.process_file(str(model_dir / 'newton_tf.xacro'), mappings=mappings.copy()).toxml(), value_type=str)}],
-                 remappings=[('joint_states', prefix + 'joint_states')], output='screen'),
-        ])
+        sim_time = value('use_sim_time', 'true').lower() in ('true', '1')
+        elevated = value('enable_elevated_gripper', 'false') == 'true'
+        if elevated and not sim_time:
+            raise ValueError('enable_elevated_gripper requires use_sim_time:=true')
+        clock = {'use_sim_time': sim_time}
+        actions.append(Node(
+            package='fav', executable='newton_gripper_controller.py', namespace=vehicle,
+            parameters=[{**clock, 'enable_elevated_gripper': elevated}], output='screen'))
+        # This second description supplies TF frames only. Gazebo uses the URDF above.
+        frames = xacro.process_file(
+            str(model_dir / 'newton_tf.xacro'), mappings=mappings.copy()).toxml()
+        if elevated:
+            states = '/' + vehicle + '/gripper/joint_states'
+            actions.extend([
+                Node(package='ros_gz_bridge', executable='parameter_bridge',
+                     name='gripper_bridge', namespace=vehicle,
+                     arguments=[states + '@sensor_msgs/msg/JointState[gz.msgs.Model'],
+                     parameters=[clock], output='screen'),
+                Node(package='robot_state_publisher', executable='robot_state_publisher',
+                     name='gripper_state_publisher', namespace=vehicle,
+                     parameters=[clock, {'robot_description': ParameterValue(frames, value_type=str)}],
+                     remappings=[('joint_states', states)], output='screen'),
+            ])
+        else:
+            # Keep the fixed mount and TCP available without publishing moving
+            # joint transforms or subscribing to simulated joint measurements.
+            for joint in ET.fromstring(frames).findall("joint[@type='fixed']"):
+                origin = joint.find('origin')
+                xyz = origin.get('xyz', '0 0 0').split()
+                rpy = origin.get('rpy', '0 0 0').split()
+                args = [arg for axis, val in zip(
+                    ('x', 'y', 'z', 'roll', 'pitch', 'yaw'), xyz + rpy)
+                        for arg in ('--' + axis, val)]
+                actions.append(Node(
+                    package='tf2_ros', executable='static_transform_publisher',
+                    name='gripper_' + joint.get('name').split('/')[-1] + '_tf',
+                    namespace=vehicle, parameters=[clock],
+                    arguments=args + ['--frame-id', joint.find('parent').get('link'),
+                                      '--child-frame-id', joint.find('child').get('link')]))
     return actions
 
 
@@ -70,5 +105,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'newton_ballast', default_value='auto',
             description='Auto for the stock mount, off for no trim, or comma-separated changes in kg x y z.'),
+        DeclareLaunchArgument(
+            'enable_elevated_gripper', default_value='false', choices=['false', 'true'],
+            description='Enable simulation-only opening targets and joint feedback. Requires simulation time.'),
         OpaqueFunction(function=spawn),
     ])

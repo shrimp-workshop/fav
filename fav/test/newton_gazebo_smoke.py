@@ -24,13 +24,16 @@ from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Float64, Int32
-from std_srvs.srv import Trigger
+from hippo_msgs.msg import NewtonGripperCommand
+from scenario_msgs.msg import ElevatedNewtonGripperCommand
+from std_msgs.msg import Float64
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--enable-elevated-gripper', action='store_true',
+                        help='Also exercise the explicitly enabled simulation-only interface.')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -114,13 +117,15 @@ def main():
     launch_cmd = ['ros2', 'launch', 'fav', 'simulation.launch.py',
                   'vehicle_name:=shrimp_verify', 'start_gui:=false', 'world_file:=' + str(world_path),
                   'robot_description:=' + description]
+    if args.enable_elevated_gripper:
+        launch_cmd.append('enable_elevated_gripper:=true')
     (out / 'command.json').write_text(json.dumps({'argv': launch_cmd, 'ROS_DOMAIN_ID': os.environ['ROS_DOMAIN_ID'], 'GZ_PARTITION': os.environ['GZ_PARTITION']}, indent=2))
     processes = []
     streams = []
     rows = []
     phases = []
     state = {}
-    targets = {}
+    feedback = {}
     last_frame = [None]
     overview = [None, None]
     video = [None]
@@ -141,6 +146,7 @@ def main():
     # Initialise transport only after selecting the isolated Gazebo partition.
     from gz.transport13 import Node as CameraTransport
     from gz.msgs10.image_pb2 import Image as CameraImage
+    from gz.msgs10.model_pb2 import Model as JointModel
     camera = CameraTransport()
     pixels = CameraImage.DESCRIPTOR.fields_by_name['pixel_format_type'].enum_type
     incoming = SimpleQueue()
@@ -152,13 +158,13 @@ def main():
         rclpy.init()
         node = Node('newton_motion_check', parameter_overrides=[Parameter('use_sim_time', value=True)])
         def joints(msg):
-            values = dict(zip(msg.name, msg.position))
+            values = {j.name: j.axis1.position for j in msg.joint}
             for key in ['left_joint', 'right_joint', 'pusher_joint']:
                 full = 'shrimp_verify/gripper/' + key
                 if full in values:
                     state[key] = values[full]
             if len(state) == 3 and recording[0]:
-                stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+                stamp = msg.header.stamp.sec + msg.header.stamp.nsec * 1e-9
                 rows.append([stamp, state['left_joint'], state['right_joint'], state['pusher_joint']])
         def odometry(msg):
             stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
@@ -209,16 +215,22 @@ def main():
             frame_times.append([stamp, stamp - record_start[0]])
             frame_count[0] += 1
         node.create_subscription(Odometry, '/shrimp_verify/ground_truth/odometry', odometry, qos_profile_sensor_data)
-        node.create_subscription(Float64, '/shrimp_verify/gripper/pusher_target', lambda m: targets.update(pusher=m.data), 10)
-        node.create_subscription(Float64, '/shrimp_verify/gripper/jaw_target', lambda m: targets.update(jaw=m.data), 10)
-        node.create_subscription(JointState, '/shrimp_verify/gripper/joint_states', joints, 10)
+        # The test observer reads Gazebo directly so production ROS never needs
+        # to expose ground truth to verify a physical change in piston travel.
+        joint_topic = '/shrimp_verify/gripper/joint_states'
+        camera.subscribe(JointModel, joint_topic, lambda msg: incoming.put((msg, None)))
+        if args.enable_elevated_gripper:
+            node.create_subscription(JointState, joint_topic,
+                                     lambda m: feedback.update(zip(m.name, m.position)), 10)
+            node.create_subscription(Float64, '/shrimp_verify/gripper/commanded_opening',
+                                     lambda m: feedback.update(opening=m.data), 10)
         # Decode and write frames on the main thread. The transport callbacks
         # only queue images to keep the full-resolution recording off ROS DDS.
         camera.subscribe(CameraImage, '/shrimp_validation/image', lambda msg: incoming.put((msg, False)))
         camera.subscribe(CameraImage, '/shrimp_validation/overview', lambda msg: incoming.put((msg, True)))
-        clients = {action: node.create_client(Trigger, '/shrimp_verify/gripper/' + action) for action in ['open', 'close', 'stop']}
-        pwm = node.create_publisher(Int32, '/shrimp_verify/gripper/pwm', 10)
-        command = node.create_publisher(Float64, '/shrimp_verify/gripper/command', 10)
+        command = node.create_publisher(NewtonGripperCommand, '/shrimp_verify/gripper_command', 1)
+        elevated = node.create_publisher(ElevatedNewtonGripperCommand,
+                                         '/shrimp_verify/elevated_gripper_command', 1)
         def wait(predicate, label, timeout=25):
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
@@ -228,7 +240,10 @@ def main():
                         item = incoming.get_nowait()
                     except Empty:
                         break
-                    image(*item)
+                    if item[1] is None:
+                        joints(item[0])
+                    else:
+                        image(*item)
                 if processes[0].poll() is not None:
                     raise RuntimeError('FAV launch exited; inspect simulation.log')
                 if predicate():
@@ -238,13 +253,16 @@ def main():
             start = node.get_clock().now().nanoseconds * 1e-9
             wait(lambda: node.get_clock().now().nanoseconds * 1e-9 - start >= seconds, 'simulation time did not advance')
         def call(action):
-            if not clients[action].wait_for_service(timeout_sec=15):
-                raise TimeoutError('Missing gripper service: ' + action)
-            future = clients[action].call_async(Trigger.Request())
-            wait(future.done, action + ' service timeout')
-            if not future.result().success:
-                raise AssertionError(future.result().message)
+            msg = NewtonGripperCommand()
+            msg.header.stamp = node.get_clock().now().to_msg()
+            msg.action = action
+            command.publish(msg)
             phases.append({'action': action, 'time': node.get_clock().now().nanoseconds * 1e-9})
+        def position(target):
+            msg = ElevatedNewtonGripperCommand(target_opening=target)
+            msg.header.stamp = node.get_clock().now().to_msg()
+            elevated.publish(msg)
+        wait(lambda: command.get_subscription_count() == 1, 'No HIPPO gripper subscriber', timeout=60)
         wait(lambda: len(state) == 3, 'No measured gripper joint states', timeout=60)
         wait(lambda: bool(motion), 'No vehicle ground-truth odometry', timeout=20)
         phases.append({'action': 'waiting_for_settle', 'time': motion['time']})
@@ -254,6 +272,18 @@ def main():
         except TimeoutError:
             report['settling_failure'] = dict(motion)
             raise
+        assert elevated.get_subscription_count() == int(args.enable_elevated_gripper)
+        for channel in ['command', 'pwm', 'jaw_target', 'pusher_target']:
+            assert node.count_subscribers('/shrimp_verify/gripper/' + channel) == 0, channel
+        for service in ['open', 'close', 'stop']:
+            assert '/shrimp_verify/gripper/' + service not in dict(node.get_service_names_and_types())
+        for topic in [joint_topic, '/shrimp_verify/gripper/commanded_opening']:
+            assert node.count_publishers(topic) == int(args.enable_elevated_gripper), topic
+        report['elevated_enabled'] = args.enable_elevated_gripper
+        if not args.enable_elevated_gripper:
+            position(1.0)
+            pause(0.5)
+            assert abs(state['pusher_joint']) < 0.0002, state
         record_start[0] = node.get_clock().now().nanoseconds * 1e-9
         report['settling'] = {'linear_limit_m_s': settle_linear, 'angular_limit_rad_s': settle_angular,
                               'required_stable_seconds': settle_duration, 'stable_since_s': stable_window[0][0],
@@ -263,10 +293,10 @@ def main():
         recording[0] = True
         wait(lambda: last_frame[0] is not None, 'No fresh camera frame after settling')
         pause(1.0)
-        assert abs(state['pusher_joint']) < 0.0002, {'measured': state, 'targets': targets}
+        assert abs(state['pusher_joint']) < 0.0002, state
         if last_frame[0] is not None:
             cv2.imwrite(str(out / 'closed.png'), last_frame[0])
-        call('open')
+        call(NewtonGripperCommand.ACTION_OPEN)
         wait(lambda: state['pusher_joint'] > 0.0133 and min(state['left_joint'], state['right_joint']) > 0.585,
              'Gripper did not reach fully open')
         open_time = node.get_clock().now().nanoseconds * 1e-9
@@ -277,35 +307,37 @@ def main():
         report['open_measured'] = dict(state)
         if last_frame[0] is not None:
             cv2.imwrite(str(out / 'open.png'), last_frame[0])
-        call('close')
+        call(NewtonGripperCommand.ACTION_CLOSE)
         wait(lambda: abs(state['pusher_joint']) < 0.0002 and max(abs(state['left_joint']), abs(state['right_joint'])) < 0.01,
              'Gripper did not close')
         report['closed_measured'] = dict(state)
         pause(1.0)
-        call('open')
+        call(NewtonGripperCommand.ACTION_OPEN)
         wait(lambda: state['pusher_joint'] > 0.0045, 'Gripper did not start reopening')
-        pwm.publish(Int32(data=1500))
+        call(NewtonGripperCommand.ACTION_NONE)
         pause(0.15)
         held = dict(state)
         pause(0.7)
         assert abs(state['pusher_joint'] - held['pusher_joint']) < 0.00015, (held, state)
         report['neutral_hold_measured'] = dict(state)
-        command.publish(Float64(data=float('nan')))
-        command.publish(Float64(data=2.0))
-        pwm.publish(Int32(data=2000))
+        call(99)
         pause(0.25)
         assert abs(state['pusher_joint'] - held['pusher_joint']) < 0.00015
-        pwm.publish(Int32(data=1100))
-        wait(lambda: abs(state['pusher_joint']) < 0.0002, 'PWM close did not close')
-        pwm.publish(Int32(data=1900))
-        wait(lambda: state['pusher_joint'] > 0.0045, 'PWM open did not move')
-        call('stop')
-        pause(0.15)
-        stopped = state['pusher_joint']
-        pause(0.5)
-        assert abs(state['pusher_joint'] - stopped) < 0.00015
-        command.publish(Float64(data=0.5))
-        wait(lambda: abs(state['pusher_joint'] - 0.00675) < 0.00015, 'Half-opening command failed')
+        call(NewtonGripperCommand.ACTION_CLOSE)
+        wait(lambda: abs(state['pusher_joint']) < 0.0002, 'Action close failed')
+        if args.enable_elevated_gripper:
+            position(0.5)
+            wait(lambda: abs(state['pusher_joint'] - 0.00675) < 0.00015, 'Half opening failed')
+            pause(0.5)
+            assert abs(feedback['opening'] - 0.5) < 1e-4
+            assert abs(feedback['shrimp_verify/gripper/pusher_joint'] - 0.00675) < 0.00015
+            report['half_open_m'] = state['pusher_joint']
+            for value in [float('nan'), float('inf'), -0.1, 1.1]:
+                position(value)
+                pause(0.12)
+            assert abs(state['pusher_joint'] - 0.00675) < 0.00015
+            call(NewtonGripperCommand.ACTION_CLOSE)
+            wait(lambda: abs(state['pusher_joint']) < 0.0002, 'HIPPO command did not take over')
         pause(1.0)
         recording[0] = False
         captured_motion = [r for r in motion_rows if r[0] >= record_start[0]]
@@ -326,14 +358,17 @@ def main():
             'largest_gap_s': float(np.diff(np.array(frame_times)[:, 0]).max()),
         }
         report.update(status='passed', max_jaw_asymmetry_rad=symmetry, sample_count=len(rows), image_frames=frame_count[0],
-                      checks=['vehicle settled before capture', 'vehicle remains stable throughout recording', 'actual Gazebo open and close', '1500 PWM holds intermediate opening', 'invalid commands ignored',
-                              '1100 and 1900 PWM close and open', 'stop service holds', 'normalized half opening', 'joint limits and jaw symmetry'])
+                      checks=['settled capture', 'stable vehicle', 'HIPPO open and close',
+                              'ACTION_NONE holds intermediate opening', 'invalid action ignored',
+                              'legacy endpoints absent', 'joint limits and jaw symmetry',
+                              'opt-in half opening, telemetry and invalid targets' if args.enable_elevated_gripper
+                              else 'no elevated subscriber, ROS state or response to elevated commands'])
     except (Exception, KeyboardInterrupt) as error:
         report['error'] = repr(error)
         raise
     finally:
         recording[0] = False
-        for topic in ['/shrimp_validation/image', '/shrimp_validation/overview']:
+        for topic in ['/shrimp_validation/image', '/shrimp_validation/overview', '/shrimp_verify/gripper/joint_states']:
             camera.unsubscribe(topic)
         if node is not None:
             node.destroy_node()

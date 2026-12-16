@@ -10,7 +10,7 @@ This branch runs the FAV BlueROV in Gazebo with an articulated Blue Robotics New
 
 ## Run the simulation
 
-Use ROS 2 Jazzy and Gazebo Harmonic with the FAV dependencies installed. The tested versions were Gazebo Sim 8.15.0, [hippo_sim 1.0.5](https://github.com/HippoCampusRobotics/hippo_sim/tree/1.0.5) and [hippo_gz_plugins 1.0.3](https://github.com/HippoCampusRobotics/hippo_gz_plugins/tree/1.0.3). Run these commands from the repository root in Bash.
+Use ROS 2 Jazzy and Gazebo Harmonic with the FAV dependencies installed. The controller requires [hippo_msgs](https://github.com/HippoCampusRobotics/hippo_msgs/blob/main/msg/NewtonGripperCommand.msg) and the Gazebo Python modules for Transport 13 and Messages 10. The tested versions were Gazebo Sim 8.15.0, [hippo_sim 1.0.5](https://github.com/HippoCampusRobotics/hippo_sim/tree/1.0.5) and [hippo_gz_plugins 1.0.3](https://github.com/HippoCampusRobotics/hippo_gz_plugins/tree/1.0.3). Run these commands from the repository root in Bash.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -24,15 +24,16 @@ ros2 launch fav simulation.launch.py vehicle_name:=bluerov00
 ```bash
 source /opt/ros/jazzy/setup.bash
 source install/setup.bash
-ros2 service call /bluerov00/gripper/open std_srvs/srv/Trigger '{}'
+ros2 topic pub --once /bluerov00/gripper_command hippo_msgs/msg/NewtonGripperCommand '{action: 1}'
 ```
 
-To close the jaws, run `ros2 service call /bluerov00/gripper/close std_srvs/srv/Trigger '{}'`. Replace `close` with `stop` to hold the current commanded position. Check actual joint travel with `ros2 topic echo /bluerov00/gripper/joint_states --once`.
+On `gripper_command`, use `{action: 2}` to close and `{action: 0}` to stop and hold. The default interface has no joint feedback. The [command guide](../fav/models/newton/README.md#command-and-feedback) explains how to opt into simulation-only position control and feedback.
 
 ## Launch options
 
 | Task | Command after sourcing the workspace |
 | --- | --- |
+| Simulation-only position targets and feedback | `ros2 launch fav simulation.launch.py vehicle_name:=bluerov00 enable_elevated_gripper:=true` |
 | Standard pool with automatic trim | `ros2 launch fav simulation.launch.py vehicle_name:=bluerov00` |
 | Wall AprilTags and range sensor | `ros2 launch fav simulation_with_tags.launch.py vehicle_name:=bluerov00` |
 | Headless simulation | `ros2 launch fav simulation.launch.py vehicle_name:=bluerov00 start_gui:=false` |
@@ -43,6 +44,6 @@ The [standard launch](../fav/launch/simulation.launch.py) and [tagged launch](..
 
 ### What the simulation demonstrates
 
-A free release from 2 m settled at 2.066 m after 26 s. Over the final six seconds, downward drift averaged **0.115 mm/s**. During an independent ROS gripper cycle, peak absolute pitch was **0.755°** and peak absolute roll was **0.260°**. These measurements apply to the stock angled mount and the simulated ballast preset. Grasp forces, payload handling and hardware trim still need physical validation.
+A free release from 2 m settled at 2.066 m after 26 s. Over the final six seconds, downward drift averaged **0.115 mm/s**. During a reference cycle on the earlier ROS service interface, peak absolute pitch was **0.755°** and peak absolute roll was **0.260°**. These measurements apply to the stock angled mount and the simulated ballast preset. Grasp forces, payload handling and hardware trim still need physical validation.
 
-Run `python3 fav/test/test_newton_trim.py` to check the installed launch configuration, buoyancy and mass properties. See the [model guide](../fav/models/newton/README.md) for the calculation, additional GIFs, test conditions and custom mount settings.
+Run `python3 fav/test/test_newton_interface.py` to check the interface gate. Run `python3 fav/test/test_newton_trim.py` to check the installed launch configuration, buoyancy and mass properties. See the [model guide](../fav/models/newton/README.md) for the calculation, additional GIFs, test conditions and custom mount settings.
