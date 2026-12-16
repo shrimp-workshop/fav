@@ -72,15 +72,17 @@ install(
 )
 
 # Install Python modules
-# ament_python_install_package(${PROJECT_NAME})
+ament_python_install_module(tools/fav_newton_trim.py)
 
 ################################################################################
 # install shared resources
 ################################################################################
 install(
-  DIRECTORY launch
+  DIRECTORY launch models
   DESTINATION share/${PROJECT_NAME}
 )
+
+install(PROGRAMS nodes/newton_gripper_controller.py DESTINATION lib/${PROJECT_NAME})
 
 ament_package()
 

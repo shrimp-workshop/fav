@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="newton_gripper_frames">
+  <xacro:arg name="vehicle_name" default="bluerov00"/>
+  <link name="$(arg vehicle_name)/base_link"/>
+  <xacro:include filename="$(find fav)/models/newton/newton_macro.xacro"/>
+  <xacro:newton_gripper parent="$(arg vehicle_name)/base_link" vehicle_name="$(arg vehicle_name)"
+     mount_xyz="$(arg gripper_mount_xyz)" mount_rpy="$(arg gripper_mount_rpy)" simulation="false"/>
+</robot>

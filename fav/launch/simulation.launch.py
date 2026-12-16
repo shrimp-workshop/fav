@@ -45,8 +45,8 @@ def generate_launch_description() -> LaunchDescription:
     ############################################################################
     # SPAWN BLUEROV
     ############################################################################
-    package_path = get_package_share_path('hippo_sim')
-    path = str(package_path / 'launch/spawn_bluerov.launch.py')
+    package_path = get_package_share_path('fav')
+    path = str(package_path / 'launch/spawn_bluerov_with_gripper.launch.py')
     source = PythonLaunchDescriptionSource(path)
     args = LaunchArgsDict()
     args.add_vehicle_name_and_sim_time()

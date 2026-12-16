@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="shrimp_bluerov">
+  <xacro:arg name="vehicle_name" default="bluerov00"/>
+  <xacro:arg name="use_gripper" default="true"/>
+  <xacro:include filename="$(find hippo_sim)/models/bluerov/urdf/bluerov_macro.xacro"/>
+  <xacro:bluerov base_link_name="base_link" link_ns="$(arg vehicle_name)"/>
+  <xacro:if value="$(arg use_gripper)">
+    <xacro:include filename="$(find fav)/models/newton/newton_macro.xacro"/>
+    <xacro:newton_gripper parent="$(arg vehicle_name)/base_link" vehicle_name="$(arg vehicle_name)"
+       mount_xyz="$(arg gripper_mount_xyz)" mount_rpy="$(arg gripper_mount_rpy)"/>
+  </xacro:if>
+</robot>

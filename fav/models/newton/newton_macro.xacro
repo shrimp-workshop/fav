@@ -1,0 +1,114 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- Official Newton R3 geometry. SI units. Contact and force parameters remain provisional. -->
+  <!-- Cap frame in base_link (x forward, y port, z up). Both descriptions share these defaults. -->
+  <xacro:arg name="gripper_mount_xyz" default="0.225 -0.052 -0.083"/>
+  <xacro:arg name="gripper_mount_rpy" default="0 0.174532925199433 0.174532925199433"/>
+
+  <!-- Approximate collars and short feet on the front lower crossbar. Visuals only. -->
+  <xacro:macro name="newton_clamp" params="station foot_xyz foot_height">
+    <visual>
+      <origin xyz="${station} 0 0" rpy="0 1.57079632679 0"/>
+      <geometry><cylinder radius="0.0195" length="0.011"/></geometry>
+      <material name="newton_clamp_alloy"><color rgba="0.54 0.59 0.63 1"/></material>
+    </visual>
+    <visual>
+      <origin xyz="${foot_xyz}" rpy="0 -0.174532925199433 0"/>
+      <geometry><box size="0.012 0.024 ${foot_height}"/></geometry>
+      <material name="newton_clamp_alloy"/>
+    </visual>
+  </xacro:macro>
+
+  <xacro:macro name="newton_gripper" params="parent vehicle_name mount_xyz mount_rpy simulation:=true">
+    <xacro:property name="body_mass" value="0.402142551"/>
+    <link name="${vehicle_name}/gripper/body">
+      <inertial><origin xyz="-0.0818052368126 -0.000198561572334 8.99340247851e-05"/><mass value="${body_mass}"/><inertia ixx="9.90983032156e-05" ixy="-1.00437082323e-05" ixz="3.7884785221e-06" iyy="0.00248496725945" iyz="2.03094372637e-07" izz="0.00249660119467"/></inertial>
+      <visual><geometry><mesh filename="file://$(find fav)/models/newton/meshes/body.stl"/></geometry><material name="newton_black"><color rgba="0.12 0.14 0.16 1"/></material></visual>
+      <xacro:newton_clamp station="-0.142" foot_xyz="-0.1381313 0 -0.0219406" foot_height="0.0175580"/>
+      <xacro:newton_clamp station="-0.118" foot_xyz="-0.1144931 0 -0.0198884" foot_height="0.0133905"/>
+      <collision><origin xyz="-0.098 0 0" rpy="0 1.57079632679 0"/><geometry><cylinder radius="0.021" length="0.195"/></geometry></collision>
+    </link>
+    <link name="${vehicle_name}/gripper/left_jaw">
+      <inertial><origin xyz="0.0247350678518 -0.00908815491519 3.3341443384e-11"/><mass value="0.039286415"/><inertia ixx="4.80162884543e-06" ixy="3.24449407893e-06" ixz="-1.06966009093e-13" iyy="2.17896030832e-05" iyz="-7.633970788e-14" izz="2.4875190347e-05"/></inertial>
+      <visual><geometry><mesh filename="file://$(find fav)/models/newton/meshes/left_jaw.stl"/></geometry><material name="newton_black"><color rgba="0.12 0.14 0.16 1"/></material></visual>
+      <collision><geometry><mesh filename="file://$(find fav)/models/newton/meshes/left_jaw.stl"/></geometry></collision>
+    </link>
+    <link name="${vehicle_name}/gripper/right_jaw">
+      <inertial><origin xyz="0.024630401266 0.00759240272146 -2.09204539914e-10"/><mass value="0.032571034"/><inertia ixx="3.52509336e-06" ixy="-2.55583366233e-06" ixz="5.54932719343e-14" iyy="1.59906420568e-05" iyz="-3.62069250529e-14" izz="1.84973219066e-05"/></inertial>
+      <visual><geometry><mesh filename="file://$(find fav)/models/newton/meshes/right_jaw.stl"/></geometry><material name="newton_black"><color rgba="0.12 0.14 0.16 1"/></material></visual>
+      <collision><geometry><mesh filename="file://$(find fav)/models/newton/meshes/right_jaw.stl"/></geometry></collision>
+    </link>
+    <link name="${vehicle_name}/gripper/pusher">
+      <inertial><origin xyz="-0.0239062175026 2.77780819001e-07 -3.1170896003e-06"/><mass value="0.05"/><inertia ixx="2.26962974339e-06" ixy="-1.97495617003e-10" ixz="3.72968612227e-09" iyy="2.12450728703e-05" iyz="-4.14428839135e-11" izz="1.97410494296e-05"/></inertial>
+      <visual><geometry><mesh filename="file://$(find fav)/models/newton/meshes/pusher.stl"/></geometry><material name="newton_black"><color rgba="0.12 0.14 0.16 1"/></material></visual>
+      <collision><origin xyz="-0.03 0 0" rpy="0 1.57079632679 0"/><geometry><cylinder radius="0.00475" length="0.06"/></geometry></collision>
+    </link>
+    <joint name="${vehicle_name}/gripper/mount" type="fixed">
+      <parent link="${parent}"/><child link="${vehicle_name}/gripper/body"/>
+      <origin xyz="${mount_xyz}" rpy="${mount_rpy}"/>
+    </joint>
+    <joint name="${vehicle_name}/gripper/left_joint" type="revolute">
+      <parent link="${vehicle_name}/gripper/body"/><child link="${vehicle_name}/gripper/left_jaw"/>
+      <origin xyz="0.01563 0.02 0"/><axis xyz="0 0 1"/>
+      <limit lower="0" upper="0.595770669041" effort="2" velocity="0.43"/>
+      <dynamics damping="0.01" friction="0"/>
+    </joint>
+    <joint name="${vehicle_name}/gripper/right_joint" type="revolute">
+      <parent link="${vehicle_name}/gripper/body"/><child link="${vehicle_name}/gripper/right_jaw"/>
+      <origin xyz="0.01563 -0.02 0"/><axis xyz="0 0 -1"/>
+      <limit lower="0" upper="0.595770669041" effort="2" velocity="0.43"/>
+      <dynamics damping="0.01" friction="0"/>
+    </joint>
+    <joint name="${vehicle_name}/gripper/pusher_joint" type="prismatic">
+      <parent link="${vehicle_name}/gripper/body"/><child link="${vehicle_name}/gripper/pusher"/>
+      <origin xyz="0.0155 0 0"/><axis xyz="1 0 0"/>
+      <limit lower="0" upper="0.0135" effort="30" velocity="0.0084375"/>
+      <dynamics damping="0.1" friction="0"/>
+    </joint>
+    <link name="${vehicle_name}/gripper/tcp"/>
+    <joint name="${vehicle_name}/gripper/tcp_joint" type="fixed">
+      <parent link="${vehicle_name}/gripper/body"/><child link="${vehicle_name}/gripper/tcp"/>
+      <origin xyz="0.07 0 0"/>
+    </joint>
+    <xacro:if value="${simulation}">
+      <!-- Preserve the hull's original buoyancy by preventing fixed-joint lumping.
+           The Newton with cable weighs 524 g in air and 267 g in water.
+           Displacement centroid estimated in the cap frame. See README. -->
+      <gazebo reference="${vehicle_name}/gripper/mount">
+        <preserveFixedJoint>true</preserveFixedJoint>
+      </gazebo>
+      <gazebo>
+        <plugin filename="buoyancy" name="hippo_gz_plugins::buoyancy">
+          <buoyancy>
+            <link_name>${vehicle_name}/gripper/body</link_name>
+            <origin>-0.076054567 -0.000027948 0.000028954</origin>
+            <force_added>0</force_added>
+            <compensation>${(0.524 - 0.267) / body_mass}</compensation>
+            <height_scale_limit>0.1</height_scale_limit>
+          </buoyancy>
+        </plugin>
+      </gazebo>
+      <!-- Coupled position actuation validates motion, not motor forces or grasp strength. -->
+      <gazebo>
+        <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+          <joint_name>${vehicle_name}/gripper/left_joint</joint_name>
+          <joint_name>${vehicle_name}/gripper/right_joint</joint_name>
+          <topic>/${vehicle_name}/gripper/jaw_target</topic>
+          <use_velocity_commands>true</use_velocity_commands><cmd_max>0.43</cmd_max>
+        </plugin>
+        <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+          <joint_name>${vehicle_name}/gripper/pusher_joint</joint_name>
+          <topic>/${vehicle_name}/gripper/pusher_target</topic>
+          <p_gain>3000</p_gain><i_gain>100</i_gain><d_gain>24</d_gain>
+          <i_max>2</i_max><i_min>-2</i_min><cmd_max>30</cmd_max><cmd_min>-30</cmd_min>
+        </plugin>
+        <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
+          <joint_name>${vehicle_name}/gripper/left_joint</joint_name>
+          <joint_name>${vehicle_name}/gripper/right_joint</joint_name>
+          <joint_name>${vehicle_name}/gripper/pusher_joint</joint_name>
+          <topic>/${vehicle_name}/gripper/joint_states</topic>
+        </plugin>
+      </gazebo>
+    </xacro:if>
+  </xacro:macro>
+</robot>
